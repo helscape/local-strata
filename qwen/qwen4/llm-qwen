@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Launch the Qwen4 preset through Strata. Usage: llm-qwen [preset]
+exec ~/.local/bin/strata launch --preset "${1:-daily}" --no-tui --yes
