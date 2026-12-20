@@ -1,6 +1,6 @@
 # local-strata
 
-Launch presets and launchers for serving local models with Strata on this machine. Each model sits under its family and version, with its own config and launcher. Run `install.sh` to copy them onto a machine.
+Launch presets and launchers for serving local models with [Strata](https://github.com/Niko1221/Strata) on this machine. Each model sits under its family and version, with its own config and launcher. Run `install.sh` to copy them onto a machine.
 
 ## Hardware this was tuned on
 
