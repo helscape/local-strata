@@ -62,11 +62,22 @@ The `extra` block carries the tuning:
 - `STRATA_ADAPT_OVERLAP_RESIDENT=1`: lets the adaptive expert swap overlap run during resident RAM mode.
 - `STRATA_KV_HOST_REGISTER=1`: registers the key/value host memory so Linux stops migrating it, which cuts the GPU pauses that otherwise stall a verify window.
 
-Optional knobs observed during testing:
+### KV cache, RAM headroom, and desktop tuning
 
-- `"kv": "k8v4"` keeps INT8 keys with rotated Q4_0 values (2.25 GiB vs 2.84 GiB at 262K). In one ROCm 10.2 ramp test it kept 6,577 vs 6,534 initial expert slots and cut file-tier expert reads by 21% to 25% at 68K to 96K context (120.8 tok/s at 96K), with identical warm prefix output. `daily.json` stays on `int8` until `k8v4` is quality-tested on long coding tasks.
-- With `--kv-grow`, a short side request (such as a 26-token title request) trims K/V back to 8192 cells, causing the next resume of a 100K conversation to re-read ~30 GB of experts from the file tier.
-- This machine runs `vm.swappiness = 10` with 7.7 GiB zram. That favors evicting model file page cache over compressing cold desktop pages into zram.
+`daily.json` uses `"kv": "k8v4"` (INT8 keys + rotated Q4_0 values: 2.25 GiB vs 2.84 GiB at 262K, 6,577 vs 6,534 initial expert slots, 21% to 25% fewer file-tier expert reads at 68K to 96K context).
+
+Measured across a 12-task executable suite (System C/Rust, Concurrency C++/Rust, HFT lock-free SPSC and Rust LOB, pure-Python CRISP-DM and OLS, Codeforces C++ LIS count and halving Dijkstra, CRT and Kirchhoff/matrix-exp math):
+
+| Config | Score | Avg decode | Peak | Wall time |
+| --- | ---: | ---: | ---: | ---: |
+| `int8` (ROCm 10.2) | 9/12 | 95.5 tok/s | 100.0 tok/s | 322.7 s |
+| `k8v4` (ROCm 10.2) | 10/12 | 100.8 tok/s | 111.4 tok/s | 274.8 s |
+
+Desktop-usage measurements on this machine:
+
+- `--ram-keep-gib 4` beats `5`: raising it to `5` shrank pinned resident experts from `4.66 GiB` to `1.45 GiB`, increased file-tier expert reads `8.2x` (`8,610 MB` to `70,819 MB`), and worsened simulated desktop tab latency (`2.8 ms` median, `11.7 ms` spike vs `2.1 ms`).
+- `vm.swappiness = 150` beats `10` with `7.7 GiB` zram: at `4.2 GiB` desktop load it cut cold-warmup SSD reads from `1,458 MB` (`0.17x`) to `653 MB` (`0.07x`); at `6.0 GiB` desktop load it held tab-switch latency at `1.7 ms` vs `6.2 ms` (`3.6x` smoother) with `0 MiB` swap on the test workload and `31 MiB` compressed zram. Set in `/etc/sysctl.d/99-swappiness.conf`.
+- `STRATA_KV_GROW_HOLD=1` and `STRATA_KV_GROW_FLOOR=65536` do not stop short side requests (such as 26-token title calls) from overwriting the single live prompt cache when `--conversation-cache-mib 0` (`reused=0`). Avoid routing tiny side requests to the same server.
 
 ## Install
 

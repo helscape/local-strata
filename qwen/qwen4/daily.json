@@ -25,7 +25,7 @@
   "family": "qwen4-35b-a3b",
   "gpu_roles": null,
   "gpus": null,
-  "kv": "int8",
+  "kv": "k8v4",
   "model": "GSQ-RCO-IQ2_S",
   "model_path": "",
   "mtp": "on",
