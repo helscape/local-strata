@@ -56,7 +56,7 @@ The `extra` block carries the tuning:
 
 - `--kv-grow`: elastic key/value memory, allocated as the conversation grows. This frees VRAM for a larger expert cache, which keeps the prompt path's experts in RAM.
 - `--ram-keep-gib 4`: keeps 4 GiB of RAM free and holds the hottest experts in a page-locked RAM copy.
-- `--vram-reserve-mib 2048`: reserves 2 GiB of VRAM for the desktop.
+- `--vram-reserve-mib 1024`: reserves 1 GiB of VRAM for the desktop (~785 MiB free after Hyprland + compositor). Moves 1,090 more experts to VRAM (7,667 vs 6,577 slots) and drops pinned RAM experts from 4.66 GiB to 3.66 GiB (+1.00 GiB more free system RAM). Raise back to 1536 or 2048 before launching Unity, games, or heavy multi-tab GPU video decode.
 - `--conversation-cache-mib 0`: turns off conversation parking, which removes the SSD spill and the RAM it consumes. This suits a single interactive session.
 - `HSA_DISABLE_COREDUMP_ON_EXCEPTION=1`: stops a GPU exception from forking a coredump helper that can deliver SIGPIPE to the engine.
 - `STRATA_ADAPT_OVERLAP_RESIDENT=1`: lets the adaptive expert swap overlap run during resident RAM mode.
@@ -72,6 +72,19 @@ Measured across a 12-task executable suite (System C/Rust, Concurrency C++/Rust,
 | --- | ---: | ---: | ---: | ---: |
 | `int8` (ROCm 10.2) | 9/12 | 95.5 tok/s | 100.0 tok/s | 322.7 s |
 | `k8v4` (ROCm 10.2) | 10/12 | 100.8 tok/s | 111.4 tok/s | 274.8 s |
+
+VRAM reserve A/B (`k8v4`, ROCm 10.2.0, `vm.swappiness=150`, 1 run per side):
+
+| Metric | `--vram-reserve-mib 2048` | `--vram-reserve-mib 1024` |
+| --- | ---: | ---: |
+| GPU expert cache slots | 6,577 (6.03 GiB) | 7,667 (7.03 GiB) |
+| Pinned RAM experts | 4.66 GiB | 3.66 GiB |
+| `MemAvailable` (idle / 98K) | 7,127 / 6,712 MiB | 8,227 / 7,711 MiB |
+| Free VRAM (kernel, 98K) | 1,809 MiB | 785 MiB |
+| 5x256 decode med / hit | 92.6 tok/s / 98.9% | 92.5 tok/s / 99.3% |
+| Ramp prefill avg (24K–98K) | 834.4 tok/s | 840.8 tok/s |
+| Ramp decode avg (24K–98K) | 69.0 tok/s | 82.3 tok/s |
+| Ramp faults / wait / pause | 26 / 308 ms / 248 ms | 6 / 99 ms / 0 ms |
 
 Desktop-usage measurements on this machine:
 
