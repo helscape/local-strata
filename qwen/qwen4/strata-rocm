@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Wrapper that launches the newest installed Strata q4_lite engine against system ROCm.
+# Bypasses the bundled ROCm 7.13 libamdhip64.so.7 heap leak (Niko1221/Strata#10165).
+set -euo pipefail
+
+ROCM_LIB="/opt/rocm/lib"
+ENG_ROOT="${HOME}/.local/share/strata/components/shapes/q4_lite/engine"
+ENGINE="$(find "$ENG_ROOT" -maxdepth 2 -type f -name strata | sort -V | tail -n 1)"
+[ -x "$ENGINE" ] || { printf 'error: no strata q4_lite binary found under %s\n' "$ENG_ROOT" >&2; exit 1; }
+
+if [ -d "$ROCM_LIB" ] && [ -e "${ROCM_LIB}/libamdhip64.so.7" ]; then
+  export LD_LIBRARY_PATH="${ROCM_LIB}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+exec "$ENGINE" "$@"

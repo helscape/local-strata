@@ -1,3 +1,107 @@
 #!/usr/bin/env bash
-# Launch the Qwen4 preset through Strata. Usage: llm-qwen [preset]
-exec ~/.local/bin/strata launch --preset "${1:-daily}" --no-tui --yes
+# Launch the Qwen4 preset through Strata, preferring system ROCm 10.2 when available.
+# Usage: llm-qwen [preset] | llm-qwen stop [preset] | llm-qwen status [preset]
+set -euo pipefail
+
+CMD="${1:-daily}"
+if [ "$CMD" = "stop" ] || [ "$CMD" = "status" ]; then
+  PRESET="${2:-daily}"
+else
+  CMD="start"
+  PRESET="${1:-daily}"
+fi
+
+STRATA="${HOME}/.local/bin/strata"
+WRAPPER="${HOME}/.local/bin/strata-rocm"
+STATE_DIR="${HOME}/.local/state/strata/launch"
+RUN_DIR="${HOME}/.local/state/strata/runtime"
+BASE_CFG="${STATE_DIR}/${PRESET}.json"
+ROCM_CFG="${STATE_DIR}/${PRESET}.rocm.json"
+PID_FILE="${STATE_DIR}/${PRESET}.rocm.pid"
+SRV_LOG="${RUN_DIR}/launch-${PRESET}.rocm.server.log"
+ROCM_LIB="/opt/rocm/lib"
+
+is_running() {
+  [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null
+}
+
+case "$CMD" in
+  stop)
+    if is_running; then
+      pid="$(cat "$PID_FILE")"
+      kill -TERM "$pid" 2>/dev/null || true
+      for _ in $(seq 1 30); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.5
+      done
+      kill -KILL "$pid" 2>/dev/null || true
+      rm -f "$PID_FILE"
+      echo "Stopped ${PRESET} (ROCm wrapper, pid ${pid})."
+    else
+      rm -f "$PID_FILE"
+      exec "$STRATA" launch --stop --preset "$PRESET"
+    fi
+    exit 0
+    ;;
+  status)
+    if is_running; then
+      port="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("port",8080))' "$ROCM_CFG" 2>/dev/null || echo 8080)"
+      echo "${PRESET} running (ROCm wrapper, pid $(cat "$PID_FILE"), port ${port})"
+      curl -sf --max-time 2 "http://127.0.0.1:${port}/health" || true
+      echo
+      exit 0
+    fi
+    exec "$STRATA" launch --status --preset "$PRESET"
+    ;;
+esac
+
+if [ ! -e "${ROCM_LIB}/libamdhip64.so.7" ] || [ ! -x "$WRAPPER" ]; then
+  exec "$STRATA" launch --preset "$PRESET" --no-tui --yes
+fi
+
+if is_running; then
+  echo "${PRESET} is already running (pid $(cat "$PID_FILE"))."
+  exit 0
+fi
+
+if [ ! -f "$BASE_CFG" ]; then
+  "$STRATA" launch --preset "$PRESET" --no-tui --yes
+  "$STRATA" launch --stop --preset "$PRESET"
+  sleep 2
+fi
+
+mkdir -p "$STATE_DIR" "$RUN_DIR"
+PORT="$(python3 - "$BASE_CFG" "$ROCM_CFG" "$WRAPPER" "$ROCM_LIB" <<'PYEOF'
+import json, sys
+src, dst, wrapper, rocm_lib = sys.argv[1:5]
+d = json.load(open(src))
+d["exe"] = wrapper
+d["lib_dirs"] = [rocm_lib]
+json.dump(d, open(dst, "w"), indent=2)
+open(dst, "a").write("\n")
+print(d.get("port", 8080))
+PYEOF
+)"
+
+nohup "$STRATA" serve --config "$ROCM_CFG" --host 127.0.0.1 --port "$PORT" --parallel 1 \
+  > "$SRV_LOG" 2>&1 < /dev/null &
+SPID=$!
+echo "$SPID" > "$PID_FILE"
+echo "Starting ${PRESET} via ROCm wrapper (pid ${SPID}, port ${PORT})..."
+
+for i in $(seq 1 180); do
+  if ! kill -0 "$SPID" 2>/dev/null; then
+    rm -f "$PID_FILE"
+    printf 'error: server exited after %ss; see %s\n' "$i" "$SRV_LOG" >&2
+    tail -n 30 "$SRV_LOG" >&2 || true
+    exit 1
+  fi
+  if curl -sf --max-time 2 "http://127.0.0.1:${PORT}/health" 2>/dev/null | grep -q '"loaded": *true'; then
+    echo "Ready: http://127.0.0.1:${PORT}/v1 (stop: llm-qwen stop ${PRESET})"
+    exit 0
+  fi
+  sleep 1
+done
+
+printf 'error: timed out waiting for /health after 180s; see %s\n' "$SRV_LOG" >&2
+exit 1
