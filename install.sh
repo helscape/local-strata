@@ -106,4 +106,4 @@ echo
 echo "Installed. Start a model with its launcher, for example:"
 echo "  llm-qwen"
 echo "Then confirm it is loaded:"
-echo "  curl -s http://127.0.0.1:8080/health"
+echo "  curl -s http://127.0.0.1:6769/health"

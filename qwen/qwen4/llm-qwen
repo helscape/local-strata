@@ -20,6 +20,7 @@ ROCM_CFG="${STATE_DIR}/${PRESET}.rocm.json"
 PID_FILE="${STATE_DIR}/${PRESET}.rocm.pid"
 SRV_LOG="${RUN_DIR}/launch-${PRESET}.rocm.server.log"
 ROCM_LIB="/opt/rocm/lib"
+VISION_ENG_ROOT="${HOME}/.local/share/strata/components/shapes/q4_lite/engine"
 
 is_running() {
   [ -f "$PID_FILE" ] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null
@@ -45,7 +46,7 @@ case "$CMD" in
     ;;
   status)
     if is_running; then
-      port="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("port",8080))' "$ROCM_CFG" 2>/dev/null || echo 8080)"
+      port="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("port",6769))' "$ROCM_CFG" 2>/dev/null || echo 6769)"
       echo "${PRESET} running (ROCm wrapper, pid $(cat "$PID_FILE"), port ${port})"
       curl -sf --max-time 2 "http://127.0.0.1:${port}/health" || true
       echo
@@ -71,15 +72,51 @@ if [ ! -f "$BASE_CFG" ]; then
 fi
 
 mkdir -p "$STATE_DIR" "$RUN_DIR"
-PORT="$(python3 - "$BASE_CFG" "$ROCM_CFG" "$WRAPPER" "$ROCM_LIB" <<'PYEOF'
-import json, sys
-src, dst, wrapper, rocm_lib = sys.argv[1:5]
+VISION_EXE="$(find "$VISION_ENG_ROOT" -maxdepth 2 -type f -name strata-vision 2>/dev/null | sort -V | tail -n 1 || true)"
+PORT="$(python3 - "$BASE_CFG" "$ROCM_CFG" "$WRAPPER" "$ROCM_LIB" "$VISION_EXE" <<'PYEOF'
+import json, os, pathlib, sys
+src, dst, wrapper, rocm_lib, vision_exe = sys.argv[1:6]
 d = json.load(open(src))
 d["exe"] = wrapper
 d["lib_dirs"] = [rocm_lib]
+env = d.setdefault("env", {})
+env.setdefault("STRATA_NO_ARENA_THP", "1")
+
+args = d.get("args", [])
+def arg_val(flag):
+    if flag in args:
+        i = args.index(flag)
+        if i + 1 < len(args):
+            return args[i + 1]
+    return ""
+
+native_model = arg_val("--native")
+ple_gguf = arg_val("--ple-gguf")
+mmproj = ""
+if ple_gguf:
+    cand = pathlib.Path(ple_gguf).parent / "mmproj-BF16.gguf"
+    if cand.is_file():
+        mmproj = str(cand)
+
+if vision_exe and os.access(vision_exe, os.X_OK) and mmproj and native_model:
+    for k in ("args", "args_written", "args_derived"):
+        arr = d.get(k)
+        if isinstance(arr, list) and "--vision" not in arr:
+            arr.append("--vision")
+    d["vision"] = {
+        "exe": vision_exe,
+        "mmproj": mmproj,
+        "model": native_model,
+        "gpu": False,
+        "elastic": True,
+        "elastic_idle_s": 60,
+        "max_tokens": 512,
+        "threads": 4,
+    }
+
 json.dump(d, open(dst, "w"), indent=2)
 open(dst, "a").write("\n")
-print(d.get("port", 8080))
+print(d.get("port", 6769))
 PYEOF
 )"
 
